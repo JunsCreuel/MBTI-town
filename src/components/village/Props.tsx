@@ -8,9 +8,9 @@ import { townConfig } from '@/config/game';
 import { tokens } from '@/design/tokens';
 import { TINT_MATERIAL } from '@/shared/character';
 import { STALL_KEY } from '@/shared/market';
-import { groundHeightAt, type Lot, type PropPlacement } from '@/shared/townMap';
+import { groundHeightAt, type PropPlacement } from '@/shared/townMap';
 import { GATE_KEY, HOUSE_KEY, LOT_KEY, tagTexture, type TownAssets } from './assets';
-import { lotKey, useTown } from './context';
+import { useTown } from './context';
 import { pointerState } from './pointer';
 import { FOLIAGE_MATERIAL, injectWind, softFoliage, withWind } from './wind';
 
@@ -49,7 +49,7 @@ function fadingMaterial(src: THREE.Material): THREE.Material {
   return m;
 }
 
-interface PropGroup {
+export interface PropGroup {
   key: string;
   placements: PropPlacement[];
   parts: { geometry: THREE.BufferGeometry; material: THREE.Material; local: THREE.Matrix4; tint: boolean }[];
@@ -345,79 +345,3 @@ export const HOUSE_TAG_Y = 2.25;
 /** 이름표를 집 정면(문 쪽) 지붕으로 당기는 거리 */
 export const HOUSE_TAG_FORWARD = 0.35;
 
-/**
- * 집터마다 집(주민이 있으면) 또는 울타리만 친 빈 집터를 세운다.
- * 집을 누르면 그 집 문 앞으로 걸어가고 집 카드가 열린다.
- */
-export function Houses() {
-  const { map, assets, houses, onHouse } = useTown();
-  const { groups, lotsByGroup } = useMemo(() => {
-    const all = Object.values(map.lots).flat();
-    const built = all.filter((l) => houses.has(lotKey(l)));
-    const empty = all.filter((l) => !houses.has(lotKey(l)));
-    const toPlacement = (key: string) => (l: Lot): PropPlacement => ({ key, x: l.x, z: l.z, yaw: l.yaw, district: l.district });
-    return {
-      groups: [buildGroup(HOUSE_KEY, built.map(toPlacement(HOUSE_KEY)), assets), buildGroup(LOT_KEY, empty.map(toPlacement(LOT_KEY)), assets)],
-      lotsByGroup: [built, empty],
-    };
-  }, [map, assets, houses]);
-
-  return (
-    <>
-      {groups.map((g, i) =>
-        g.placements.length ? <InstancedProps key={`${g.key}:${g.placements.length}`} group={g} onPick={(k) => onHouse(lotsByGroup[i][k])} /> : null,
-      )}
-      <HouseTags />
-    </>
-  );
-}
-
-/** 이름이 붙은 집 위에 이름표를 띄운다. 가까운 집만 보인다. */
-function HouseTags() {
-  const { map, houses, input } = useTown();
-  const tags = useMemo(
-    () =>
-      Object.values(map.lots)
-        .flat()
-        .flatMap((l) => {
-          const h = houses.get(lotKey(l));
-          if (!h || (!h.name && !h.mine)) return [];
-          const tag = tagTexture(h.mine ? '내 집' : `${h.name}의 집`, h.friend ? tokens.color.accent : tokens.district[l.district], h.mine);
-          const x = l.x + Math.sin(l.yaw) * HOUSE_TAG_FORWARD;
-          const z = l.z + Math.cos(l.yaw) * HOUSE_TAG_FORWARD;
-          return [{ lot: l, tag, pos: [x, groundHeightAt(map, l.x, l.z) + HOUSE_TAG_Y, z] as const, mine: h.mine }];
-        }),
-    [map, houses],
-  );
-  const refs = useRef<(THREE.Sprite | null)[]>([]);
-
-  useFrame(() => {
-    const walking = input.view === 'walk';
-    tags.forEach((t, i) => {
-      const s = refs.current[i];
-      if (!s) return;
-      const d = Math.hypot(t.lot.x - input.self.x, t.lot.z - input.self.z);
-      // 내 집 이름표는 조금 더 멀리서도 보인다
-      s.visible = walking && d < townConfig.nameplateDistance * (t.mine ? 1.6 : 1);
-    });
-  });
-
-  return (
-    <>
-      {tags.map((t, i) => (
-        <sprite
-          key={lotKey(t.lot)}
-          ref={(el) => {
-            refs.current[i] = el;
-          }}
-          position={t.pos}
-          scale={[0.34 * t.tag.aspect, 0.34, 1]}
-          renderOrder={900}
-          visible={false}
-        >
-          <spriteMaterial map={t.tag.texture} depthTest={false} depthWrite={false} transparent />
-        </sprite>
-      ))}
-    </>
-  );
-}

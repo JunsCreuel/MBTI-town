@@ -48,14 +48,19 @@ export const TOWN_RADII = {
   beach: 3.5,
 } as const;
 
-/** 집터 줄: 반지름과 그 줄의 집이 바라보는 둥근 거리. 줄마다 큰길 양쪽으로 LOT_GAP 칸 간격 */
-const LOT_ROWS: { r: number; street: 'streetA' | 'streetB' }[] = [
-  { r: 34.5, street: 'streetA' },
-  { r: 42, street: 'streetB' },
-  { r: 50.5, street: 'streetB' },
-  { r: 26, street: 'streetA' },
+/**
+ * 집터 줄: 반지름, 그 줄의 건물이 바라보는 둥근 거리, 큰길 가운데에서 집터까지의 옆 거리(칸, 양쪽에 하나씩).
+ * 집터마다 아파트(폭 2.6 · 깊이 2.8칸)까지 올라가므로 서로 1칸 넘게 띄운다. 앞 줄(광장 쪽)부터 101동, 102동…
+ */
+const LOT_ROWS: { r: number; street: 'streetA' | 'streetB'; offsets: number[] }[] = [
+  { r: 34.5, street: 'streetA', offsets: [4.0] },
+  { r: 42, street: 'streetB', offsets: [4.2] },
+  { r: 50.5, street: 'streetB', offsets: [3.9, 8.0] },
 ];
-const LOT_GAP = 3.6;
+/** 집터 바닥(막는 칸)의 반폭·반깊이: 가장 큰 건물(아파트)에 맞춘다 */
+export const LOT_HALF = { w: 1.3, d: 1.4 } as const;
+/** 랜드마크 부지 바닥의 반폭 (정사각형) */
+export const TOWER_HALF = 1.7;
 
 /** 기질 그룹마다 명소 하나 (manifest 키). 그룹 가운데(둘째·셋째 마을 사이) 안쪽 풀밭에 선다 */
 const LANDMARK: Record<Theme, string> = {
@@ -127,9 +132,14 @@ function shoreAt(angle: number): number {
   return TOWN_RADII.shore + Math.sin(angle * 4 + 0.7) * 1.0 + Math.sin(angle * 9 + 2.1) * 0.5;
 }
 
-/** 마을 i의 동네 길 아치 자리 (큰길 끝, 바닷가 조금 안쪽) */
+/** 마을 i의 동네 길 아치 자리 (큰길 끝, 바닷가 조금 안쪽). 작은 동네 맵과 스폰 자리가 쓴다 */
 function gateRadius(i: number): number {
   return shoreAt(districtAngle(i)) - 1.6;
+}
+
+/** 마을 i의 랜드마크 부지 (큰길 끝, 바닷가 안쪽) */
+function towerRadius(i: number): number {
+  return shoreAt(districtAngle(i)) - 3.4;
 }
 
 /** 맵 하나를 그리는 도구들 (땅·충돌·지역 칸, 소품·집터 점, 좌표 계산) */
@@ -199,11 +209,18 @@ function canvas(size: number) {
   };
   const at = (r: number, a: number) => ({ x: c + Math.cos(a) * r, y: c + Math.sin(a) * r });
   const snap = (v: number) => Math.floor(v) + 0.5;
-  /** 집터 하나: 점을 남기고 집 바닥을 막는다 */
-  const lot = (name: string, x: number, y: number, rot: number) => {
+  /** 집터 하나: 점을 남기고 건물 바닥을 막는다 (작은 동네 맵은 단독주택만 서므로 small) */
+  const lot = (name: string, x: number, y: number, rot: number, small = false) => {
     lots.push({ id: id(), name, type: 'lot', x: x * T, y: y * T, width: 0, height: 0, point: true, rotation: rot, visible: true });
-    for (const [fx, fy] of rectTiles(x, y, 1.25, 1.15, rot)) block(fx, fy);
-    taken.push({ x, y, r: 1.9 });
+    const [hw, hd] = small ? [1.25, 1.15] : [LOT_HALF.w, LOT_HALF.d];
+    for (const [fx, fy] of rectTiles(x, y, hw, hd, rot)) block(fx, fy);
+    taken.push({ x, y, r: small ? 1.9 : 2.1 });
+  };
+  /** 랜드마크 부지: 점("유형.tower")을 남기고 바닥을 막는다. 정원이 차면 타워가, 그 전에는 빈 부지가 선다 */
+  const tower = (name: string, x: number, y: number, rot: number) => {
+    lots.push({ id: id(), name, type: 'tower', x: x * T, y: y * T, width: 0, height: 0, point: true, rotation: rot, visible: true });
+    for (const [fx, fy] of rectTiles(x, y, TOWER_HALF, TOWER_HALF, rot)) block(fx, fy);
+    taken.push({ x, y, r: 2.6 });
   };
   /** 동네 길 아치: 기둥만 막고, 앞(바라보는 쪽)에 들어서는 자리를 둔다 */
   const gate = (x: number, y: number, rot: number, district: District) => {
@@ -288,12 +305,12 @@ function canvas(size: number) {
   };
   return {
     ground, districtGrid, set, get, block, isBlocked, polar, taken, prop, unprop, facing, rectTiles, square, at, snap,
-    lot, gate, onPath, spawnRect, toTiled, residents, residentHome,
+    lot, tower, gate, onPath, spawnRect, toTiled, residents, residentHome,
   };
 }
 
 export function buildTownMap(tilesetFile: string) {
-  const { ground, districtGrid, set, get, block, isBlocked, polar, taken, prop, unprop, facing, rectTiles, square, at, snap, lot, gate, onPath, spawnRect, toTiled, residents, residentHome } =
+  const { ground, districtGrid, set, get, block, isBlocked, polar, taken, prop, unprop, facing, rectTiles, square, at, snap, lot, tower, onPath, spawnRect, toTiled, residents, residentHome } =
     canvas(SIZE);
   const rand = rng(20261102);
 
@@ -406,17 +423,14 @@ export function buildTownMap(tilesetFile: string) {
     taken.push({ x: lm.x, y: lm.y, r: 1.9 });
   });
 
-  // 마을마다 집터: 큰길 양쪽, 바깥쪽 두 줄
+  // 마을마다 집터 8곳(101동~108동): 큰길 양쪽, 세 줄
   DISTRICTS.forEach((district, i) => {
     const a0 = districtAngle(i);
-    // 집터: 줄마다 큰길을 비우고 양쪽으로 둔다 (집은 가까운 둥근 거리를 바라본다)
+    // 집터: 줄마다 큰길을 비우고 양쪽으로 둔다 (건물은 가까운 둥근 거리를 바라본다)
     const candidates: { x: number; y: number; rot: number; row: number; off: number }[] = [];
     LOT_ROWS.forEach((row, ri) => {
-      const half = SECTOR / 2 - 1.7 / row.r;
-      const step = LOT_GAP / row.r;
-      for (let k = -Math.floor(half / step); k <= Math.floor(half / step); k++) {
-        const da = k * step;
-        if (Math.abs(da) * row.r < 2.6) continue; // 큰길
+      for (const off of row.offsets.flatMap((o) => [-o, o])) {
+        const da = off / row.r;
         const p = at(row.r, a0 + da);
         const target = at(TOWN_RADII[row.street], a0 + da);
         candidates.push({ x: p.x, y: p.y, rot: facing(p.x, p.y, target.x, target.y), row: ri, off: Math.abs(da) });
@@ -428,14 +442,14 @@ export function buildTownMap(tilesetFile: string) {
     usable.slice(0, townConfig.lotsPerDistrict).forEach((c, n) => lot(`${district}.${n}`, c.x, c.y, c.rot));
   });
 
-  // 동네 길: 큰길 끝 바닷가의 아치. 1동 집터가 다 차면 열리는 2동·3동…으로 간다.
+  // 랜드마크 부지: 큰길 끝 바닷가. 그 마을 정원(100명)이 다 차면 타워가 선다 (광장에서 큰길 너머로 보인다)
   DISTRICTS.forEach((district, i) => {
-    const g = at(gateRadius(i), districtAngle(i));
-    gate(g.x, g.y, facing(g.x, g.y, C, C), district);
+    const g = at(towerRadius(i), districtAngle(i));
+    tower(`${district}.tower`, g.x, g.y, facing(g.x, g.y, C, C));
   });
 
   // 스폰 자리 (지역 입구, 동네 길 앞)는 비워 둔다
-  const spawnSpots = DISTRICTS.flatMap((_, i) => [at(TOWN_RADII.entrance, districtAngle(i)), at(gateRadius(i) - 2.6, districtAngle(i))]);
+  const spawnSpots = DISTRICTS.flatMap((_, i) => [at(TOWN_RADII.entrance, districtAngle(i)), at(gateRadius(i) - 5.6, districtAngle(i))]);
   const inSpawn = (x: number, y: number) => spawnSpots.some((p) => Math.abs(p.x - x) < 2.6 && Math.abs(p.y - y) < 2.6);
   const onPathTile = (x: number, y: number) => get(ground, Math.floor(x), Math.floor(y)) === gid('path');
 
@@ -573,13 +587,13 @@ export function buildTownMap(tilesetFile: string) {
     const queue = shuffle([...RESIDENTS]);
     const twos = new Set(shuffle(DISTRICTS.map((_, i) => i)).slice(0, Math.max(0, Math.min(DISTRICTS.length, queue.length - DISTRICTS.length))));
     const blockedGround = (x: number, y: number) => [gid('water'), gid('path'), gid('stone'), gid('stoneEdge'), gid('hedge'), gid('flowerbed')].includes(get(ground, x, y));
-    /** 마을 i의 집 자리 후보: 둥근 거리(streetA·B)에서 2.6~4.5칸 떨어진 풀밭 (문이 거리 쪽을 본다). 집터 줄은 집터가 다 쓰고 있다 */
+    /** 마을 i의 집 자리 후보: 둥근 거리(streetA·B)에서 2.6~6.6칸 떨어진 풀밭 (문이 거리 쪽을 본다). 집터 줄은 집터가 다 쓰고 있다 */
     const homeSpots = (i: number) => {
       const a0 = districtAngle(i);
       const spots: { x: number; y: number; rot: number }[] = [];
       for (const street of ['streetA', 'streetB'] as const) {
         for (const side of [-1, 1]) {
-          for (let off = 2.6; off <= 4.5; off += 0.5) {
+          for (let off = 2.6; off <= 6.6; off += 0.5) {
             const r = TOWN_RADII[street] + side * off;
             const half = SECTOR / 2 - 1.8 / r;
             for (let da = -half; da <= half; da += 0.4 / r) {
@@ -634,7 +648,7 @@ export function buildTownMap(tilesetFile: string) {
       return spawnRect(`spawn.${d}`, p.x - 1.5, p.y - 1.5, 3, 3);
     }),
     ...DISTRICTS.map((d, i) => {
-      const p = at(gateRadius(i) - 2.6, districtAngle(i));
+      const p = at(gateRadius(i) - 5.6, districtAngle(i));
       return spawnRect(`gate.${d}`, p.x - 1, p.y - 1, 2, 2);
     }),
   ];
@@ -739,7 +753,7 @@ export function buildHoodMap(tilesetFile: string) {
   candidates.sort((p, q) => p.row - q.row || p.off - q.off);
   const usable = candidates.filter((cd) => !taken.some((t) => Math.hypot(t.x - cd.x, t.y - cd.y) < t.r + 1.2));
   if (usable.length < townConfig.hoodLots) throw new Error(`동네 집터가 ${usable.length}개뿐입니다`);
-  usable.slice(0, townConfig.hoodLots).forEach((cd, n) => lot(`hood.${n}`, cd.x, cd.y, cd.rot));
+  usable.slice(0, townConfig.hoodLots).forEach((cd, n) => lot(`hood.${n}`, cd.x, cd.y, cd.rot, true));
 
   // 5. 나무·덤불·돌: 바깥 집 줄과 바닷가 사이. 자리표시 키로 심고, 지역을 입힐 때 그 지역 식물로 바뀐다.
   for (const [kind, key, want] of [

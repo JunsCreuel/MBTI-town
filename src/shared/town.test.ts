@@ -121,15 +121,19 @@ describe('새 동네 (2동·3동…)', () => {
   const template = loadHoodMapForTest();
   const GATE = 'prop.hood.gate';
 
-  it('본섬 마을마다 큰길 끝에 동네 길 아치가 있고, 광장에서 걸어갈 수 있다', () => {
+  it('본섬 마을마다 큰길 끝에 랜드마크 부지가 있고, 그 앞까지 광장에서 걸어갈 수 있다', () => {
+    // 본섬에는 더 이상 동네 길 아치가 없다 (2동·3동을 열지 않는다)
+    expect(map.props.some((p) => p.key === GATE)).toBe(false);
     for (const d of DISTRICTS) {
-      const gates = map.props.filter((p) => p.key === GATE && p.district === d);
-      expect(gates).toHaveLength(1);
+      const t = map.towers[d]!;
+      expect(t).toBeDefined();
+      expect(isBlockedAt(map, t.x, t.z)).toBe(true);
+      expect(districtAt(map, t.x, t.z)).toBe(d);
       const r = map.spawns[gateSpawnName(d)];
       expect(r).toBeDefined();
       const p = randomSpawnPoint(map, () => 0.5, gateSpawnName(d));
       expect(walkable(plaza, findPath(map, plaza, p)!)).toBe(true);
-      expect(Math.hypot(p.x - gates[0].x, p.z - gates[0].z)).toBeLessThan(4);
+      expect(Math.hypot(p.x - t.x, p.z - t.z)).toBeLessThan(6);
     }
   });
 

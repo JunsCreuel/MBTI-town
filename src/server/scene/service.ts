@@ -9,6 +9,7 @@ import { AVATAR_COLORS, PET_NAME_MAX, cleanAvatar, isAvatarBody, type Avatar } f
 import { isPetId } from '@/shared/pets';
 import { isShopColor, isShopSlot, refundFor, shopLabel, type MarketView, type ShopColor } from '@/shared/market';
 import { bgmTrack } from '@/shared/bgm';
+import { slotOrder } from '@/shared/buildings';
 import { cleanTaste, isDistrict, type District, type Taste } from '@/shared/districts';
 import { moderate } from '@/shared/moderation';
 import { withEulReul, withEunNeun } from '@/shared/josa';
@@ -102,6 +103,9 @@ export interface AdminUser {
 }
 
 /** 운영자가 한 번에 주거나 뺄 수 있는 코인 한도 */
+/** MBTI 마을 입주 순서 칸 (동·호수) */
+const HOUSE_SLOTS = slotOrder();
+
 export const ADMIN_WALLET_MAX = { coins: 1_000_000 };
 
 /** 내 프로필 (설정 화면용) */
@@ -121,8 +125,10 @@ export interface MyProfile extends PublicProfile {
   discoverable: boolean;
   /** 집이 있는 동네 번호 (1 = 본섬 1동, 2부터 = 새로 열린 동네) */
   houseHood: number;
-  /** 동네 안 집터 번호 (가입 전이면 null) */
+  /** 동네 안 집터 번호 = 동 (0 = 101동, 가입 전·정원이 찬 마을이면 null) */
   houseLot: number | null;
+  /** 동 안의 호수 번호 (0 = 101호) */
+  houseUnit: number;
   /** 닉네임을 앞으로 바꿀 수 있는 횟수 (가입 뒤 한 번). 알 수 없으면 null (DB 칸을 아직 안 만들었을 때) */
   nameChangesLeft: number | null;
 }
@@ -132,7 +138,10 @@ export interface HouseView {
   district: District;
   /** 동네 번호 (1 = 본섬) */
   hood: number;
+  /** 동 (집터 번호) */
   lot: number;
+  /** 동 안의 호수 번호 (0 = 101호) */
+  unit: number;
   /** 이름표 (내 집, 친구 집, 공개·발견 켠 집만. 나머지는 null = 이름 없는 집) */
   name: string | null;
   /** 들어가 볼 수 있는 방 주소 (이름이 붙은 집만) */
@@ -456,7 +465,7 @@ export class SceneService {
     const me = await this.store.getProfile(viewer.id);
     const others = rows.filter((h) => h.id !== viewer.id);
     if (!me?.onboarded_at || !me.district || me.house_lot === null) return others;
-    return [...others, { id: me.id, handle: me.handle, display_name: me.display_name, district: me.district, house_hood: me.house_hood, house_lot: me.house_lot, room_visibility: me.room_visibility, discoverable: me.discoverable }];
+    return [...others, { id: me.id, handle: me.handle, display_name: me.display_name, district: me.district, house_hood: me.house_hood, house_lot: me.house_lot, house_unit: me.house_unit, room_visibility: me.room_visibility, discoverable: me.discoverable }];
   }
 
   // ───────────────────────── 나 ─────────────────────────
@@ -480,8 +489,13 @@ export class SceneService {
    */
   private async ensureHouse(p: ProfileRow): Promise<ProfileRow> {
     if (!p.onboarded_at || !p.mbti || (p.district === p.mbti && p.house_lot !== null)) return p;
-    await this.store.moveHouse(p.id, p.mbti, townConfig.lotsPerDistrict, townConfig.hoodLots);
+    await this.moveHouse(p.id, p.mbti);
     return (await this.store.getProfile(p.id))!;
+  }
+
+  /** 그 MBTI 마을의 다음 빈 동·호수로 이사한다 (정원이 찼으면 집 없이 마을만 옮긴다) */
+  private moveHouse(id: string, district: District) {
+    return this.store.moveHouse(id, district, HOUSE_SLOTS, { firstLots: townConfig.lotsPerDistrict, hoodLots: townConfig.hoodLots });
   }
 
   /** 내 프로필 + 닉네임을 바꿀 수 있는 횟수 (따로 읽는다: DB 칸이 없어도 나머지는 그대로 보이게) */
@@ -505,6 +519,7 @@ export class SceneService {
       discoverable: p.discoverable,
       houseHood: p.house_hood,
       houseLot: p.house_lot,
+      houseUnit: Number(p.house_unit ?? 0),
     };
   }
 
@@ -555,7 +570,7 @@ export class SceneService {
     if (p.mbti !== mbti) await this.store.setMbti(viewer.id, mbti, p.mbti ? now : null);
     // 그 유형 마을의 빈 집터에 집이 선다 (1동이 다 찼으면 2동, 3동… 새 동네가 열린다)
     if (p.district !== mbti || p.house_lot === null) {
-      await this.store.moveHouse(viewer.id, mbti, townConfig.lotsPerDistrict, townConfig.hoodLots);
+      await this.moveHouse(viewer.id, mbti);
     }
     if (!(await this.store.getRoom(viewer.id))) await this.store.saveRoom(viewer.id, layout, bgm.key, now);
     return this.mine((await this.store.getProfile(viewer.id))!);
@@ -653,7 +668,7 @@ export class SceneService {
       await this.store.setMbti(p.id, mbti, p.mbti ? this.now() : null);
     }
     if (p.district !== mbti || p.house_lot === null) {
-      await this.store.moveHouse(p.id, mbti, townConfig.lotsPerDistrict, townConfig.hoodLots);
+      await this.moveHouse(p.id, mbti);
     }
     return this.mine((await this.store.getProfile(p.id))!, await this.store.isAdmin(p.id));
   }
@@ -1221,6 +1236,7 @@ export class SceneService {
           district: h.district,
           hood: Number(h.house_hood),
           lot: h.house_lot,
+          unit: Number(h.house_unit ?? 0),
           name: named ? displayNameOf(h) : null,
           handle: named ? h.handle : null,
           mine,

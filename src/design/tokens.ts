@@ -245,6 +245,18 @@ export const tokens = {
     signDark: '#1C1726',
     signNeonSub: '#B9A8FF',
     signExit: '#5BE38C',
+    /** 자라는 마을 건물 (빌라·아파트·랜드마크): 벽, 창틀, 유리, 층 띠, 옥상, 바닥, 문, 물탱크, 타워 꼭대기 별 */
+    buildingWall: '#F6F1E8',
+    buildingWallSide: '#EFE6D6',
+    buildingTrim: '#FFFFFF',
+    buildingGlass: '#9FD2F2',
+    buildingGlassDeep: '#5D93C4',
+    buildingFloorLine: '#E3D9C8',
+    buildingRoof: '#E4DCCD',
+    buildingBase: '#D8CFC0',
+    buildingDoor: '#8A5A3C',
+    buildingTank: '#C9CED8',
+    towerStar: '#FFD84A',
     /** 낚시: 찌(빨강·하양), 낚싯줄, 물보라 */
     bobberTop: '#E2483D',
     bobberBottom: '#FFFFFF',

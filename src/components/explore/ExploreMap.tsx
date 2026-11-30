@@ -12,7 +12,7 @@ import { DISTRICT, DISTRICTS, type District } from '@/shared/districts';
 import { parseTownMap, type TownMap } from '@/shared/townMap';
 import { loadTownAssets, type TownAssets } from '../village/assets';
 import { initialCamera } from '../village/camera';
-import { lotKey, type TownContextValue, type TownInput } from '../village/context';
+import { groupHouses, type TownContextValue, type TownInput } from '../village/context';
 import { TownSession } from '../village/session';
 import { MapScene } from '../village/VillageScene';
 
@@ -75,7 +75,7 @@ export default function ExploreMap({
   );
   const session = useMemo(() => new TownSession('town', 'plaza'), []);
   // 본섬(1동) 집만 (이름표는 공개·친구·내 집만 붙는다)
-  const houses = useMemo(() => new Map(town.houses.filter((h) => h.hood === 1).map((h) => [lotKey(h), h])), [town.houses]);
+  const houses = useMemo(() => groupHouses(town.houses.filter((h) => h.hood === 1)), [town.houses]);
   const hidden = useMemo(() => new Set(town.hidden), [town.hidden]);
 
   const value = useMemo<TownContextValue | null>(() => {

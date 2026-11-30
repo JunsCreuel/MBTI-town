@@ -29,8 +29,10 @@ export interface ProfileRow {
   hobby: string | null;
   /** 집이 있는 동네 번호 (1 = 본섬 1동) */
   house_hood: number;
-  /** 동네 안 집터 번호 (가입 전이면 null) */
+  /** 동네 안 집터 번호 = 동 (0 = 101동, 가입 전이면 null) */
   house_lot: number | null;
+  /** 동 안의 호수 번호 (0 = 101호). 호수 칸을 만들기 전(SQL 실행 전)이면 0 */
+  house_unit: number;
 }
 
 export interface ShopRow {
@@ -50,6 +52,7 @@ export interface HouseRow {
   district: District;
   house_hood: number;
   house_lot: number;
+  house_unit: number;
   room_visibility: Visibility;
   discoverable: boolean;
 }
@@ -202,6 +205,26 @@ export interface FishingRow {
 export class SceneStore {
   constructor(private readonly sql: Sql) {}
 
+  private unitsCheck: { ok: boolean; at: number } | null = null;
+  /**
+   * 호수 칸(house_unit)이 있는지. SQL을 실행하기 전이면 없어서, 모두 101호로 보고 예전 동네 방식으로 집을 준다.
+   * 있으면 계속 기억하고, 없으면 1분 뒤 다시 확인한다 (그 사이 SQL을 실행했을 수 있다).
+   */
+  async hasUnits(): Promise<boolean> {
+    const c = this.unitsCheck;
+    if (c && (c.ok || Date.now() - c.at < 60_000)) return c.ok;
+    const ok = await this.sql.query(`select house_unit from public.profiles limit 0`).then(
+      () => true,
+      () => false,
+    );
+    this.unitsCheck = { ok, at: Date.now() };
+    return ok;
+  }
+
+  private async unitCol(alias = ''): Promise<string> {
+    return (await this.hasUnits()) ? `${alias}house_unit` : '0 as house_unit';
+  }
+
   // ───────── 프로필 ─────────
 
   async ensureProfile(id: string): Promise<void> {
@@ -209,12 +232,12 @@ export class SceneStore {
   }
 
   async getProfile(id: string): Promise<ProfileRow | null> {
-    const [r] = await this.sql.query<ProfileRow>(`select ${PROFILE_COLS} from public.profiles where id = $1`, [id]);
+    const [r] = await this.sql.query<ProfileRow>(`select ${PROFILE_COLS}, ${await this.unitCol()} from public.profiles where id = $1`, [id]);
     return r ?? null;
   }
 
   async getProfileByHandle(handle: string): Promise<ProfileRow | null> {
-    const [r] = await this.sql.query<ProfileRow>(`select ${PROFILE_COLS} from public.profiles where handle = $1`, [handle]);
+    const [r] = await this.sql.query<ProfileRow>(`select ${PROFILE_COLS}, ${await this.unitCol()} from public.profiles where handle = $1`, [handle]);
     return r ?? null;
   }
 
@@ -234,11 +257,52 @@ export class SceneStore {
   }
 
   /**
-   * 그 지역의 빈 집터 가운데 (동네 번호, 집터 번호)가 가장 작은 곳으로 이사한다.
+   * 그 MBTI 마을의 빈 칸 가운데 입주 순서(slots)가 가장 앞선 동·호수로 이사한다 (src/shared/buildings.ts).
+   * 정원이 다 찼으면 마을만 옮기고 집은 없다 (방은 그대로 쓴다).
+   * 두 사람이 동시에 같은 호수를 잡으면 유일 색인이 막으므로 다시 고른다.
+   * 호수 칸이 아직 없으면(SQL 실행 전) 예전 동네 방식으로 준다.
+   */
+  async moveHouse(
+    id: string,
+    district: District,
+    slots: readonly { lot: number; unit: number }[],
+    legacy: { firstLots: number; hoodLots: number },
+  ): Promise<{ hood: number; lot: number | null; unit: number }> {
+    if (!(await this.hasUnits())) return this.moveHouseByHood(id, district, legacy.firstLots, legacy.hoodLots);
+    const list = JSON.stringify(slots.map((s, k) => ({ k, lot: s.lot, unit: s.unit })));
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const [r] = await this.sql.query<{ house_lot: number; house_unit: number }>(
+          `with used as (
+             select house_lot as l, house_unit as u from public.profiles
+             where district = $2 and house_lot is not null and id <> $1
+           ),
+           pick as (
+             select s.lot, s.unit from jsonb_to_recordset($3::text::jsonb) as s(k int, lot int, unit int)
+             where not exists (select 1 from used where used.l = s.lot and used.u = s.unit)
+             order by s.k limit 1
+           )
+           update public.profiles set district = $2, house_hood = 1, house_lot = pick.lot, house_unit = pick.unit
+           from pick where id = $1
+           returning house_lot, house_unit`,
+          [id, district, list],
+        );
+        if (r) return { hood: 1, lot: Number(r.house_lot), unit: Number(r.house_unit) };
+        // 정원이 다 찼다: 마을만 옮긴다
+        await this.sql.query(`update public.profiles set district = $2, house_hood = 1, house_lot = null, house_unit = 0 where id = $1`, [id, district]);
+        return { hood: 1, lot: null, unit: 0 };
+      } catch (e) {
+        if ((e as { code?: string }).code !== '23505' || attempt >= 4) throw e;
+      }
+    }
+  }
+
+  /**
+   * (예전 방식, 호수 칸이 없을 때) 그 지역의 빈 집터 가운데 (동네 번호, 집터 번호)가 가장 작은 곳으로 이사한다.
    * 1동(본섬)은 firstLots곳, 2동부터는 동네마다 hoodLots곳. 열린 동네가 다 찼으면 다음 동네의 0번 집터가 된다 (새 동네가 열린다).
    * 두 사람이 동시에 같은 집터를 잡으면 유일 색인이 막으므로 다시 고른다.
    */
-  async moveHouse(id: string, district: District, firstLots: number, hoodLots: number): Promise<{ hood: number; lot: number }> {
+  private async moveHouseByHood(id: string, district: District, firstLots: number, hoodLots: number): Promise<{ hood: number; lot: number; unit: number }> {
     for (let attempt = 0; ; attempt++) {
       try {
         const [r] = await this.sql.query<{ house_hood: number; house_lot: number }>(
@@ -262,7 +326,7 @@ export class SceneStore {
           [id, district, firstLots, hoodLots],
         );
         if (!r) throw new Error('집터를 고르지 못했습니다');
-        return { hood: Number(r.house_hood), lot: Number(r.house_lot) };
+        return { hood: Number(r.house_hood), lot: Number(r.house_lot), unit: 0 };
       } catch (e) {
         if ((e as { code?: string }).code !== '23505' || attempt >= 4) throw e;
       }
@@ -272,7 +336,7 @@ export class SceneStore {
   /** 마을에 서 있는 집 (가입을 마친 사람만) */
   async houses(): Promise<HouseRow[]> {
     return this.sql.query<HouseRow>(
-      `select id, handle, display_name, district, house_hood, house_lot, room_visibility, discoverable
+      `select id, handle, display_name, district, house_hood, house_lot, ${await this.unitCol()}, room_visibility, discoverable
        from public.profiles
        where onboarded_at is not null and district is not null and house_lot is not null
        order by district, house_hood, house_lot`,

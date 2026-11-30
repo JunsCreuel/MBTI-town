@@ -10,7 +10,8 @@ import { groundHeightAt } from '@/shared/townMap';
 import { LocalPlayer, RemotePlayer } from './Characters';
 import { TownContext, useTown, type TownContextValue } from './context';
 import { DistrictOverlay, MapLabelSync } from './MapView';
-import { Houses, Props } from './Props';
+import { Buildings } from './Buildings';
+import { Props } from './Props';
 import { Decor } from './Decor';
 import { windUniforms } from './wind';
 import { currentHour, day, dayLookAt, indoorLook } from './daylight';
@@ -831,7 +832,7 @@ export default function VillageScene({ value, onFirstFrame }: { value: TownConte
         <Decor />
         <WindClock />
         <DayCycle />
-        <Houses />
+        <Buildings />
         <DistrictOverlay />
         <MapLabelSync />
         <Players />
@@ -894,7 +895,7 @@ export function MapScene({ value, onFirstFrame }: { value: TownContextValue; onF
         <Decor />
         <WindClock />
         <DayCycle />
-        <Houses />
+        <Buildings />
         <DistrictOverlay self={false} />
         <MapLabelSync />
         <CameraRig />

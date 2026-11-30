@@ -106,6 +106,8 @@ export interface TownMap {
   lots: Record<District, Lot[]>;
   /** 동네 틀 맵(map.hood)의 집터 (지역 없음, "hood.번호") */
   hoodLots: Omit<Lot, 'district'>[];
+  /** MBTI 마을마다 랜드마크 부지 ("유형.tower"). 정원이 차면 타워가 선다 */
+  towers: Partial<Record<District, { x: number; z: number; yaw: number }>>;
   /** 칸별 지역 (DISTRICTS 번호). 광장·길·바닷가는 -1 */
   districtGrid: Int8Array;
   /** 동물 주민의 집 (본섬에만 있다) */
@@ -142,8 +144,13 @@ export function parseTownMap(json: TiledMap): TownMap {
   const residentObjs = optionalLayer(json, 'residents', 'objectgroup')?.objects ?? [];
   const lots = emptyLots();
   const hoodLots: Omit<Lot, 'district'>[] = [];
+  const towers: TownMap['towers'] = {};
   for (const o of lotObjs) {
     const [d, n] = o.name.split('.');
+    if (n === 'tower' && isDistrict(d)) {
+      towers[d] = { x: o.x / TILE_PX, z: o.y / TILE_PX, yaw: -((o.rotation ?? 0) * Math.PI) / 180 };
+      continue;
+    }
     if (!/^\d+$/.test(n)) continue;
     const l = { index: Number(n), x: o.x / TILE_PX, z: o.y / TILE_PX, yaw: -((o.rotation ?? 0) * Math.PI) / 180 };
     if (isDistrict(d)) lots[d].push({ district: d, ...l });
@@ -187,6 +194,7 @@ export function parseTownMap(json: TiledMap): TownMap {
     spawns: Object.fromEntries(spawnObjs.map((o) => [o.name, toRect(o)])),
     lots,
     hoodLots,
+    towers,
     districtGrid: Int8Array.from(districtData ?? new Array(json.width * json.height).fill(0), (v) => (v >= 1 && v <= DISTRICTS.length ? v - 1 : -1)),
     // 이름 = "resident.주민", 사용자 속성 district = 사는 마을
     residents: residentObjs.flatMap((o) => {
@@ -228,7 +236,7 @@ export function districtAt(map: TownMap, x: number, z: number): District | null 
 }
 
 /** 집 문 앞 (집터 가운데에서 집이 바라보는 쪽으로) */
-export function lotDoor(lot: Pick<Lot, 'x' | 'z' | 'yaw'>, distance = 1.9): { x: number; z: number } {
+export function lotDoor(lot: Pick<Lot, 'x' | 'z' | 'yaw'>, distance = 2.1): { x: number; z: number } {
   return { x: lot.x + Math.sin(lot.yaw) * distance, z: lot.z + Math.cos(lot.yaw) * distance };
 }
 

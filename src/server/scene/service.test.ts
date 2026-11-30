@@ -256,30 +256,27 @@ describe('마을 집터', () => {
     expect((await onboard(s, '에스', { district: 'ESTP' })).houseLot).toBe(0);
   });
 
-  it('1동(본섬) 집터가 다 차면 2동이 열리고, 2동이 다 차면 3동이 열린다', async () => {
+  it('집터 8곳에 한 명씩 들어간 다음은 앞 동부터 호수가 늘고, 정원이 차면 집 없이 마을만 옮긴다', async () => {
     const first = await Promise.all(Array.from({ length: townConfig.lotsPerDistrict }, () => user()));
     for (const [i, v] of first.entries()) await onboard(v, `주민${i}`, { district: 'ESTJ' });
-    const late = await user();
-    const mine = await onboard(late, '늦은 주민', { district: 'ESTJ' });
-    expect(mine).toMatchObject({ district: 'ESTJ', houseHood: 2, houseLot: 0 });
-    // 2동을 채우면 다음 사람은 3동 0번
-    const second = await Promise.all(Array.from({ length: townConfig.hoodLots - 1 }, () => user()));
-    for (const [i, v] of second.entries()) await onboard(v, `이웃${i}`, { district: 'ESTJ' });
-    const third = await onboard(await user(), '셋째 동네', { district: 'ESTJ' });
-    expect(third).toMatchObject({ houseHood: 3, houseLot: 0 });
-    // 1동에 빈 집터가 생기면 다음 사람은 1동으로 (작은 동네부터 채운다)
+    // 9번째 사람: 101동 102호 (101동이 빌라가 된다)
+    const late = await onboard(await user(), '늦은 주민', { district: 'ESTJ' });
+    expect(late).toMatchObject({ district: 'ESTJ', houseHood: 1, houseLot: 0, houseUnit: 1 });
+    // 빈 칸이 생기면 입주 순서가 가장 앞선 칸부터 채운다
     await moveTo(first[2], 'INFP');
-    const next = await onboard(await user(), '빈자리', { district: 'ESTJ' });
-    expect(next).toMatchObject({ houseHood: 1, houseLot: 2 });
-    // 같은 동네·같은 집터에 두 집이 서지 않는다
-    const [{ n }] = await sql.query<{ n: number }>(
-      `select count(*)::int as n from (select district, house_hood, house_lot from public.profiles where house_lot is not null group by 1, 2, 3 having count(*) > 1) d`,
-    );
-    expect(Number(n)).toBe(0);
-    // 마을 집 목록에도 동네 번호가 붙는다
+    expect(await onboard(await user(), '빈자리', { district: 'ESTJ' })).toMatchObject({ houseLot: 2, houseUnit: 0 });
+    // 정원까지 채운다
+    const filled = (await service.town(null)).houses.filter((h) => h.district === 'ESTJ').length;
+    const rest = await Promise.all(Array.from({ length: townConfig.residentsPerDistrict - filled }, () => user()));
+    for (const [i, v] of rest.entries()) await onboard(v, `입주자${i}`, { district: 'ESTJ' });
     const houses = (await service.town(null)).houses.filter((h) => h.district === 'ESTJ');
-    expect(new Set(houses.map((h) => h.hood))).toEqual(new Set([1, 2, 3]));
-    expect(houses.filter((h) => h.hood === 2)).toHaveLength(townConfig.hoodLots);
+    expect(houses).toHaveLength(townConfig.residentsPerDistrict);
+    expect(new Set(houses.map((h) => h.hood))).toEqual(new Set([1]));
+    // 같은 동·같은 호수에 두 사람이 살지 않는다
+    expect(new Set(houses.map((h) => `${h.lot}.${h.unit}`)).size).toBe(houses.length);
+    // 정원이 찬 마을로 오는 사람은 집 없이 들어온다
+    const over = await onboard(await user(), '정원 밖', { district: 'ESTJ' });
+    expect(over).toMatchObject({ district: 'ESTJ', houseLot: null });
   });
 
   it('예전에 집 없이 들어온 주민은 다음 접속 때 빈 집터를 받는다', async () => {

@@ -25,7 +25,8 @@ import { cleanPetNames, petNameOf, type Avatar } from '@/shared/avatar';
 import { shopLabel, type MarketView } from '@/shared/market';
 import { SPOT_NAME, parseRoomPlace, parseSpot, type RoomPlace, type Spot, type TownPlace } from '@/shared/protocol';
 import { castTarget, districtAt, lotDoor, nearWater, parseTownMap, randomSpawnPoint, withDistrict, type Lot, type PropPlacement, type TownMap } from '@/shared/townMap';
-import { lotKey, type TownCamera, type TownContextValue, type TownInput } from './context';
+import { groupHouses, lotKey, type TownCamera, type TownContextValue, type TownInput } from './context';
+import { dongName, tierFor, unitName, type BuildingTier } from '@/shared/buildings';
 import { currentView, cycleView, initialCamera, isTurned, resetCamera, rotateCamera, type CameraView } from './camera';
 import { placePoint } from '@/shared/spawn';
 import { wakeRealtime } from '@/lib/realtime';
@@ -80,6 +81,15 @@ function houseTitle(h: HouseView | undefined): string {
   if (!h) return '빈 집터';
   if (h.mine) return '내 집';
   return h.name ? `${h.name}의 집` : '이웃의 집';
+}
+
+/** 건물 종류 이름 */
+const TIER_NAME: Record<BuildingTier, string> = { house: '단독주택', villa: '빌라', apartment: '아파트' };
+
+/** 건물 카드 제목: 한 집이면 그 집 이름, 여러 세대면 동 이름 */
+function buildingTitle(lot: Lot, list: readonly HouseView[]): string {
+  if (list.length <= 1) return houseTitle(list[0]);
+  return `${DISTRICT[lot.district].short} ${dongName(lot.index)}`;
 }
 
 /** 집에 들어갈 수 있으면 그 주소 */
@@ -227,7 +237,7 @@ export function VillageClient({ place, at, welcome }: { place: RoomPlace; at: To
   }, [loaded, snap.pass, snap.guest, spawn, at, here, spot, input, session]);
   // 지금 동네에 선 집만 (본섬 = 다섯 지역의 1동)
   const houses = useMemo(
-    () => new Map(town.houses.filter((h) => h.hood === hoodNo && (!here || h.district === here.district)).map((h) => [lotKey(h), h])),
+    () => groupHouses(town.houses.filter((h) => h.hood === hoodNo && (!here || h.district === here.district))),
     [town.houses, here, hoodNo],
   );
   const hidden = useMemo(() => new Set(town.hidden), [town.hidden]);
@@ -526,7 +536,13 @@ export function VillageClient({ place, at, welcome }: { place: RoomPlace; at: To
   const hasHome = !!pass?.district && pass.lot >= 0;
   /** 내 집이 지금 이 동네에 있는지 */
   const homeHere = hasHome && pass.hood === hoodNo && (!here || pass.district === here.district);
-  // 지역별·동네별 집 수 (이름 없는 집도 센다)
+  // 마을마다 사는 사람 수 (이름 없는 집도 센다). 지도 이름표에 "n / 정원"으로 보인다
+  const residents = useMemo(() => {
+    const c = Object.fromEntries(DISTRICTS.map((d) => [d, 0])) as Record<District, number>;
+    for (const h of town.houses) c[h.district]++;
+    return c;
+  }, [town.houses]);
+  // 지역별·동네별 집 수 (예전 2동·3동 길 카드용)
   const counts = useMemo(() => {
     const c = Object.fromEntries(DISTRICTS.map((d) => [d, new Map<number, number>()])) as Record<District, Map<number, number>>;
     for (const h of town.houses) c[h.district].set(h.hood, (c[h.district].get(h.hood) ?? 0) + 1);
@@ -537,11 +553,18 @@ export function VillageClient({ place, at, welcome }: { place: RoomPlace; at: To
   /** 내 집으로: 이 동네에 있으면 문 앞으로, 다른 동네면 그 동네로 간다 */
   const goHome = () => (homeHere ? goTo('home') : router.push('/village'));
 
-  const pickedHouse = picked ? houses.get(lotKey(picked)) : undefined;
+  // 누른 건물: 한 집이면 그 집, 여러 세대면 호수 목록
+  const pickedList = picked ? (houses.get(lotKey(picked)) ?? []) : [];
+  const pickedHouse = pickedList.length === 1 ? pickedList[0] : undefined;
   const pickedHref = houseHref(pickedHouse);
-  const doorHouse = door ? houses.get(lotKey(door)) : undefined;
+  const pickedTier = tierFor(pickedList.length);
+  // 문 앞: 내 집이 있으면 내 집, 한 집이면 그 집, 놀러 갈 집이 여럿이면 호수를 고르게 카드를 연다
+  const doorList = door ? (houses.get(lotKey(door)) ?? []) : [];
+  const doorVisitable = doorList.filter((h) => !h.mine && h.handle);
+  const doorHouse = doorList.find((h) => h.mine) ?? (doorList.length === 1 ? doorVisitable[0] : undefined);
   const doorHref = houseHref(doorHouse);
-  const showDoor = !!doorHref && !picked && !gateFor && view === 'walk';
+  const doorPick = !doorHref && doorVisitable.length > 0;
+  const showDoor = (!!doorHref || doorPick) && !picked && !gateFor && view === 'walk';
 
   return (
     <div className="village" ref={villageRef}>
@@ -574,9 +597,12 @@ export function VillageClient({ place, at, welcome }: { place: RoomPlace; at: To
               style={districtStyle(d)}
               onClick={() => goTo(d)}
               tabIndex={view === 'map' ? 0 : -1}
-              aria-label={`${DISTRICT[d].name}로 가기, 1동 집 ${counts[d].get(1) ?? 0}채`}
+              aria-label={`${withRo(DISTRICT[d].name)} 가기, 주민 ${residents[d]}명`}
             >
               <span className="map-label__code">{DISTRICT[d].short}</span>
+              <span className="map-label__count">
+                {residents[d]}/{townConfig.residentsPerDistrict}
+              </span>
             </button>
           ))}
           {homeHere && (
@@ -671,18 +697,33 @@ export function VillageClient({ place, at, welcome }: { place: RoomPlace; at: To
             </div>
 
             {picked && (
-              <div className="house-card" role="dialog" aria-label={houseTitle(pickedHouse)}>
+              <div className="house-card" role="dialog" aria-label={buildingTitle(picked, pickedList)}>
                 <span className="house-card__dot" style={districtStyle(picked.district)} aria-hidden />
                 <div className="house-card__text">
                   <b>
-                    {houseTitle(pickedHouse)}
+                    {buildingTitle(picked, pickedList)}
                     {pickedHouse?.friend && <span className="tag">친구</span>}
                   </b>
                   <span>
-                    {hoodName(picked.district, hoodNo)} {picked.index + 1}번지
-                    {!pickedHouse && ' · 아직 아무도 살지 않아요'}
+                    {pickedList.length > 1 && pickedTier
+                      ? `${hoodName(picked.district, hoodNo)} · ${TIER_NAME[pickedTier]} ${pickedList.length}세대`
+                      : `${hoodName(picked.district, hoodNo)} ${dongName(picked.index)}`}
+                    {!pickedTier && ' · 아직 아무도 살지 않아요'}
                     {pickedHouse && !pickedHref && ' · 방을 공개하지 않은 이웃이에요'}
                   </span>
+                  {pickedList.length > 1 && (
+                    <div className="hood-list">
+                      {pickedList.map((h) => {
+                        const href = houseHref(h);
+                        return (
+                          <button key={h.unit} className={`hood-chip${h.mine ? ' hood-chip--on' : ''}`} disabled={!href} onClick={() => href && router.push(href)}>
+                            <b>{unitName(h.unit)}</b>
+                            <span>{h.mine ? '내 집' : (h.name ?? '이웃')}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
                 {pickedHref && (
                   <button className="btn-primary btn-primary--inline" onClick={() => router.push(pickedHref)}>
@@ -796,9 +837,13 @@ export function VillageClient({ place, at, welcome }: { place: RoomPlace; at: To
             )}
 
             {showDoor && (
-              <button className="door-btn" onClick={() => router.push(doorHref)}>
+              <button className="door-btn" onClick={() => (doorHref ? router.push(doorHref) : door && setPicked(door))}>
                 <Icon name="home" size={20} />
-                {doorHouse?.mine ? '내 집 들어가기' : `${doorHouse?.name}의 집 놀러 가기`}
+                {doorHouse?.mine
+                  ? '내 집 들어가기'
+                  : doorHouse
+                    ? `${doorHouse.name}의 집 놀러 가기`
+                    : `${door ? dongName(door.index) : ''} 이웃 집 고르기`}
               </button>
             )}
 
@@ -843,7 +888,7 @@ export function VillageClient({ place, at, welcome }: { place: RoomPlace; at: To
               </>
             ) : (
               <p className="map-card__sub">
-                MBTI 16개 마을이 중앙광장을 둘러싸고 있어요. 북쪽 분석가, 동쪽 외교관, 남쪽 관리자, 서쪽 탐험가 구역이에요. 마을마다 1동 집터 {townConfig.lotsPerDistrict}곳이 다 차면 큰길 끝 동네 길 너머에 2동이 열려요.
+                MBTI 16개 마을이 중앙광장을 둘러싸고 있어요. 북쪽 분석가, 동쪽 외교관, 남쪽 관리자, 서쪽 탐험가 구역이에요. 마을마다 101동~108동이 있고, 주민이 늘면 단독주택이 빌라·아파트로 올라가요. {townConfig.residentsPerDistrict}명이 다 차면 큰길 끝에 그 마을 랜드마크가 서요.
               </p>
             )}
           </div>

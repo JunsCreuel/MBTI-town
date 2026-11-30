@@ -9,6 +9,7 @@ import { tokens } from '@/design/tokens';
 import { call, errorMessage } from '@/lib/api';
 import type { MyProfile, PlayState, RoomCard } from '@/server/scene/service';
 import { DISTRICT } from '@/shared/districts';
+import { unitAddress } from '@/shared/buildings';
 import { withRo } from '@/shared/josa';
 import { VISIBILITY_LABEL, type Visibility } from '@/shared/records';
 import { ResidentCard } from '../app/ResidentCard';
@@ -233,7 +234,7 @@ export function MyClient({ embedded = false }: { embedded?: boolean } = {}) {
         <h2 className="section-title">나의 MBTI와 마을</h2>
         {profile.district && profile.houseLot !== null && (
           <p>
-            내 집: <b>{DISTRICT[profile.district].name} {profile.houseHood > 1 ? `${profile.houseHood}동` : '1동'} {profile.houseLot + 1}번지</b>
+            내 집: <b>{DISTRICT[profile.district].name} {unitAddress(profile.houseLot, profile.houseUnit)}</b>
           </p>
         )}
         <label className="field">

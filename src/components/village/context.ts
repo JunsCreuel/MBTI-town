@@ -56,6 +56,18 @@ export interface TownCamera {
 /** 집터 키: "wood.3" */
 export const lotKey = (l: { district: string; lot?: number; index?: number }) => `${l.district}.${l.lot ?? l.index}`;
 
+/** 집 목록을 집터(동)마다 묶는다 (호수 순) */
+export function groupHouses(list: readonly HouseView[]): Map<string, HouseView[]> {
+  const out = new Map<string, HouseView[]>();
+  for (const h of [...list].sort((a, b) => a.unit - b.unit)) {
+    const k = lotKey(h);
+    const cur = out.get(k);
+    if (cur) cur.push(h);
+    else out.set(k, [h]);
+  }
+  return out;
+}
+
 /** 내 캐릭터 모습 (입장 토큰에 적힌 것) */
 export interface SelfLook {
   name: string;
@@ -81,8 +93,8 @@ export interface TownContextValue {
   input: TownInput;
   /** 지금 있는 동네 번호 (1 = 본섬) */
   hood: number;
-  /** 집터 키 → 그 자리에 선 집 (지금 동네 것만, 빈 집터는 없음) */
-  houses: ReadonlyMap<string, HouseView>;
+  /** 집터(동) 키 → 그 동에 사는 사람들 (지금 동네 것만, 빈 집터는 없음). 사람 수로 건물 모양이 정해진다 */
+  houses: ReadonlyMap<string, readonly HouseView[]>;
   /** 화면에서 숨길 마을 사람 번호 (차단 관계) */
   hidden: ReadonlySet<string>;
   /** 집을 눌렀을 때 */
