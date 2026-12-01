@@ -342,7 +342,7 @@ function BuildingTags() {
       if (mine) tag = tagTexture('내 집', color, true, `${DISTRICT[l.district].short} ${unitAddress(l.index, mine.unit)}`);
       else if (tier === 'house') {
         const h = list[0];
-        if (h.name) tag = tagTexture(`${h.name}의 집`, h.friend ? tokens.color.accent : color);
+        if (h.name) tag = tagTexture(`${h.name}의 집`, h.friend ? tokens.color.accent : color, false, h.insta ? '입주 대기' : '');
       } else tag = tagTexture(`${DISTRICT[l.district].short} ${dongName(l.index)}`, color, false, `${list.length}세대`);
       if (!tag) continue;
       const forward = tier === 'house' ? HOUSE_TAG_FORWARD : 0;

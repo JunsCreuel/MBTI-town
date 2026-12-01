@@ -709,7 +709,7 @@ export function VillageClient({ place, at, welcome }: { place: RoomPlace; at: To
                       ? `${hoodName(picked.district, hoodNo)} · ${TIER_NAME[pickedTier]} ${pickedList.length}세대`
                       : `${hoodName(picked.district, hoodNo)} ${dongName(picked.index)}`}
                     {!pickedTier && ' · 아직 아무도 살지 않아요'}
-                    {pickedHouse && !pickedHref && ' · 방을 공개하지 않은 이웃이에요'}
+                    {pickedHouse && !pickedHref && (pickedHouse.insta ? ' · 인스타 입주민의 집이에요 (입주 대기)' : ' · 방을 공개하지 않은 이웃이에요')}
                   </span>
                   {pickedList.length > 1 && (
                     <div className="hood-list">

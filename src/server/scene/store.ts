@@ -57,6 +57,18 @@ export interface HouseRow {
   discoverable: boolean;
 }
 
+export interface InstaRow {
+  id: string;
+  insta: string;
+  district: District;
+  house_lot: number;
+  house_unit: number;
+  code: string;
+  claimed_by: string | null;
+  claimed_at: Date | null;
+  created_at: Date;
+}
+
 export interface RecordRow {
   id: string;
   owner_id: string;
@@ -99,6 +111,8 @@ export interface RoomCardRow {
 
 const PROFILE_COLS = `id, handle, display_name, bio, district, taste, avatar, mbti, mbti_changed_at,
   room_visibility, show_visits, discoverable, onboarded_at, house_hood, house_lot, hobby`;
+/** 아직 입주하지 않은 인스타 예약이 잡아 둔 칸 (used CTE에 붙인다, $2 = 마을) */
+const RESERVED_SLOTS = `union all select house_lot, house_unit from public.insta_reservations where district = $2 and claimed_at is null`;
 const RECORD_COLS = `id, owner_id, kind, emotion, body, photo_id, visibility, created_at`;
 const CARD_COLS = `p.id, p.handle, p.display_name, p.bio, p.district, p.avatar, r.bgm`;
 
@@ -221,6 +235,19 @@ export class SceneStore {
     return ok;
   }
 
+  private instaCheck: { ok: boolean; at: number } | null = null;
+  /** 인스타 입주 예약 표가 있는지 (SQL 실행 전이면 없다. hasUnits와 같은 방식으로 기억한다) */
+  async hasInsta(): Promise<boolean> {
+    const c = this.instaCheck;
+    if (c && (c.ok || Date.now() - c.at < 60_000)) return c.ok;
+    const ok = await this.sql.query(`select 1 from public.insta_reservations limit 0`).then(
+      () => true,
+      () => false,
+    );
+    this.instaCheck = { ok, at: Date.now() };
+    return ok;
+  }
+
   private async unitCol(alias = ''): Promise<string> {
     return (await this.hasUnits()) ? `${alias}house_unit` : '0 as house_unit';
   }
@@ -270,12 +297,14 @@ export class SceneStore {
   ): Promise<{ hood: number; lot: number | null; unit: number }> {
     if (!(await this.hasUnits())) return this.moveHouseByHood(id, district, legacy.firstLots, legacy.hoodLots);
     const list = JSON.stringify(slots.map((s, k) => ({ k, lot: s.lot, unit: s.unit })));
+    const reserved = (await this.hasInsta()) ? RESERVED_SLOTS : '';
     for (let attempt = 0; ; attempt++) {
       try {
         const [r] = await this.sql.query<{ house_lot: number; house_unit: number }>(
           `with used as (
              select house_lot as l, house_unit as u from public.profiles
              where district = $2 and house_lot is not null and id <> $1
+             ${reserved}
            ),
            pick as (
              select s.lot, s.unit from jsonb_to_recordset($3::text::jsonb) as s(k int, lot int, unit int)
@@ -331,6 +360,71 @@ export class SceneStore {
         if ((e as { code?: string }).code !== '23505' || attempt >= 4) throw e;
       }
     }
+  }
+
+  // ───────── 인스타 입주 예약 ─────────
+
+  /** 예약 목록 (새 것부터). 표가 없으면 빈 목록 */
+  async instaReservations(): Promise<InstaRow[]> {
+    if (!(await this.hasInsta())) return [];
+    return this.sql.query<InstaRow>(`select * from public.insta_reservations order by created_at desc, insta`);
+  }
+
+  /**
+   * 인스타 아이디로 그 MBTI 마을의 다음 빈 동·호수를 잡는다.
+   * 이미 예약한 아이디면 'exists', 정원이 찼으면 'full'. 동시에 같은 칸을 잡으면 유일 색인이 막으므로 다시 고른다.
+   */
+  async reserveInsta(insta: string, district: District, slots: readonly { lot: number; unit: number }[], code: string): Promise<InstaRow | 'exists' | 'full'> {
+    const list = JSON.stringify(slots.map((s, k) => ({ k, lot: s.lot, unit: s.unit })));
+    for (let attempt = 0; ; attempt++) {
+      try {
+        if ((await this.sql.query(`select 1 from public.insta_reservations where insta = $1`, [insta])).length) return 'exists';
+        const [r] = await this.sql.query<InstaRow>(
+          `with used as (
+             select house_lot as l, house_unit as u from public.profiles where district = $2 and house_lot is not null
+             ${RESERVED_SLOTS}
+           ),
+           pick as (
+             select s.lot, s.unit from jsonb_to_recordset($3::text::jsonb) as s(k int, lot int, unit int)
+             where not exists (select 1 from used where used.l = s.lot and used.u = s.unit)
+             order by s.k limit 1
+           )
+           insert into public.insta_reservations (insta, district, house_lot, house_unit, code)
+           select $1, $2, pick.lot, pick.unit, $4 from pick
+           returning *`,
+          [insta, district, list, code],
+        );
+        return r ?? 'full';
+      } catch (e) {
+        if ((e as { code?: string }).code !== '23505' || attempt >= 4) throw e;
+      }
+    }
+  }
+
+  async deleteInstaReservation(id: string): Promise<boolean> {
+    return (await this.sql.query(`delete from public.insta_reservations where id = $1 and claimed_at is null returning id`, [id])).length > 0;
+  }
+
+  async instaByCode(code: string): Promise<InstaRow | null> {
+    if (!(await this.hasInsta())) return null;
+    const [r] = await this.sql.query<InstaRow>(`select * from public.insta_reservations where code = $1`, [code]);
+    return r ?? null;
+  }
+
+  /** 입주 코드로 예약한 동·호수를 내 집으로 만든다 (한 문장으로: 예약이 자리를 내주면서 내 집이 그 칸으로 옮겨진다). 이미 쓴 코드면 false */
+  async claimInsta(userId: string, code: string): Promise<boolean> {
+    const rows = await this.sql.query(
+      `with r as (
+         update public.insta_reservations set claimed_by = $1, claimed_at = now()
+         where code = $2 and claimed_at is null
+         returning district, house_lot, house_unit
+       )
+       update public.profiles p set district = r.district, house_hood = 1, house_lot = r.house_lot, house_unit = r.house_unit
+       from r where p.id = $1
+       returning p.id`,
+      [userId, code],
+    );
+    return rows.length > 0;
   }
 
   /** 마을에 서 있는 집 (가입을 마친 사람만) */

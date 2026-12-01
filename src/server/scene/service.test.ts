@@ -648,6 +648,45 @@ describe('운영자', () => {
     // 기본 service는 실시간 서버가 없다 (보내지 못함)
     await expectError(service.adminNotice(admin, '안녕하세요'), 'conflict');
   });
+  it('인스타 입주 예약: 댓글 순서대로 호수를 잡고, 마을에 서고, 코드로 본인이 입주한다', async () => {
+    await expectError(service.adminInstaReserve(other, 'a_b INTJ', true), 'not_found');
+    const before = (await service.town(null)).houses.filter((h) => h.district === 'ISFP').length;
+    // 미리보기는 아무것도 잡지 않는다
+    expect((await service.adminInstaReserve(admin, 'first.one ISFP\n@Second_2 isfp 3시간\n읽을 수 없는 줄', false)).rows.map((r) => r.status)).toEqual(['new', 'new']);
+    expect((await service.adminInstaList(admin)).list.filter((r) => r.district === 'ISFP')).toHaveLength(0);
+    const done = await service.adminInstaReserve(admin, 'first.one ISFP\n@Second_2 isfp 3시간\n읽을 수 없는 줄', true);
+    expect(done.rows.map((r) => r.status)).toEqual(['reserved', 'reserved']);
+    expect(done.skipped).toEqual(['읽을 수 없는 줄']);
+    // 다시 넣으면 이미 예약된 아이디
+    expect((await service.adminInstaReserve(admin, 'first.one ISFP', true)).rows[0].status).toBe('exists');
+    const list = (await service.adminInstaList(admin)).list.filter((r) => r.district === 'ISFP');
+    expect(list.map((r) => r.insta).sort()).toEqual(['first.one', 'second_2']);
+    // 마을에 "@아이디" 집으로 선다 (들어갈 수는 없다)
+    const houses = (await service.town(null)).houses.filter((h) => h.district === 'ISFP');
+    expect(houses).toHaveLength(before + 2);
+    expect(houses.filter((h) => h.insta).map((h) => h.name).sort()).toEqual(['@first.one', '@second_2']);
+    expect(houses.every((h) => !h.insta || h.handle === null)).toBe(true);
+    // 가입하는 사람은 예약된 칸을 피해서 들어간다
+    const joiner = await user();
+    const joined = await onboard(joiner, '새 주민', { district: 'ISFP' });
+    const all = (await service.town(null)).houses.filter((h) => h.district === 'ISFP');
+    expect(new Set(all.map((h) => `${h.lot}.${h.unit}`)).size).toBe(all.length);
+    // 코드로 입주: MBTI가 다르면 안 되고, 맞으면 예약된 동·호수가 내 집이 된다
+    const first = list.find((r) => r.insta === 'first.one')!;
+    await expectError(service.claimInsta(other, first.code), 'bad_request');
+    await expectError(service.claimInsta(joiner, 'ZZZZZZ'), 'bad_request');
+    const mine = await service.claimInsta(joiner, first.code.toLowerCase());
+    expect(mine).toMatchObject({ district: 'ISFP', houseLot: first.lot, houseUnit: first.unit });
+    expect(joined.houseLot !== first.lot || joined.houseUnit !== first.unit).toBe(true);
+    await expectError(service.claimInsta(joiner, first.code), 'bad_request');
+    const after = (await service.town(null)).houses.filter((h) => h.district === 'ISFP');
+    expect(after.filter((h) => h.insta).map((h) => h.insta)).toEqual(['second_2']);
+    expect(new Set(after.map((h) => `${h.lot}.${h.unit}`)).size).toBe(after.length);
+    // 입주한 예약은 지울 수 없고, 남은 예약은 지울 수 있다
+    await expectError(service.adminInstaDelete(admin, first.id), 'not_found');
+    await service.adminInstaDelete(admin, list.find((r) => r.insta === 'second_2')!.id);
+    expect((await service.town(null)).houses.some((h) => h.insta)).toBe(false);
+  });
 });
 
 describe('코인과 상가', () => {

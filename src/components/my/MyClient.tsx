@@ -51,6 +51,18 @@ export function MyClient({ embedded = false }: { embedded?: boolean } = {}) {
   const [blocked, setBlocked] = useState<{ handle: string; displayName: string }[]>([]);
   const [friendHandle, setFriendHandle] = useState('');
   const [toast, setToast] = useState<string | null>(null);
+  const [instaCode, setInstaCode] = useState('');
+  /** 인스타 입주 코드로 예약된 집 받기 */
+  const claimInsta = async () => {
+    try {
+      const r = await call<{ profile: MyProfile }>('POST', '/api/me/insta', { code: instaCode.trim() });
+      setProfile(r.profile);
+      setInstaCode('');
+      setToast('입주했어요! 예약된 집이 내 집이 됐어요');
+    } catch (e) {
+      setToast(errorMessage(e));
+    }
+  };
   const [play, setPlay] = useState<PlayState | null>(null);
   const [bagOpen, setBagOpen] = useState(false);
 
@@ -237,6 +249,18 @@ export function MyClient({ embedded = false }: { embedded?: boolean } = {}) {
             내 집: <b>{DISTRICT[profile.district].name} {unitAddress(profile.houseLot, profile.houseUnit)}</b>
           </p>
         )}
+        <form
+          className="admin-search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void claimInsta();
+          }}
+        >
+          <input value={instaCode} onChange={(e) => setInstaCode(e.target.value.toUpperCase())} placeholder="인스타 입주 코드 (DM으로 받은 6자)" maxLength={12} aria-label="인스타 입주 코드" />
+          <button className="btn-primary btn-primary--inline" disabled={instaCode.trim().length < 4}>
+            입주하기
+          </button>
+        </form>
         <label className="field">
           <span>MBTI (= 사는 마을, 오늘의 토론에서 내 편)</span>
           <select value={me.mbti ?? ''} disabled={!!changeable} onChange={(e) => e.target.value && setMbti(e.target.value)}>

@@ -7,7 +7,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { call } from '@/lib/api';
 import { authTroubleLabel } from '@/lib/authMessages';
 import type { AuthSettings } from '@/lib/authSettings';
-import type { AdminReport, AdminSignup, AdminSignups, AdminUser, AdminYoutube } from '@/server/scene/service';
+import type { AdminInsta, AdminInstaResult, AdminReport, AdminSignup, AdminSignups, AdminUser, AdminYoutube } from '@/server/scene/service';
+import { unitAddress } from '@/shared/buildings';
 import type { AdminCounts, SignupFailure } from '@/server/scene/store';
 import { NOTICE_MAX } from '@/shared/announce';
 import { DISTRICT } from '@/shared/districts';
@@ -43,6 +44,40 @@ export function AdminClient() {
   const [ytLink, setYtLink] = useState('');
   const [signups, setSignups] = useState<(AdminSignups & { auth: AuthSettings | null }) | null>(null);
   const [signupQ, setSignupQ] = useState('');
+  const [insta, setInsta] = useState<{ ready: boolean; list: AdminInsta[] } | null>(null);
+  const [instaText, setInstaText] = useState('');
+  const [instaResult, setInstaResult] = useState<(AdminInstaResult & { committed: boolean }) | null>(null);
+
+  const loadInsta = useCallback(() => call<{ ready: boolean; list: AdminInsta[] }>('GET', '/api/admin/insta').then(setInsta, () => setInsta(null)), []);
+  useEffect(() => void loadInsta(), [loadInsta]);
+
+  /** 붙여 넣은 댓글 미리보기 (commit이면 집 예약까지) */
+  async function reserveInsta(commit: boolean) {
+    setBusy('insta');
+    try {
+      const r = await call<AdminInstaResult>('POST', '/api/admin/insta', { text: instaText, commit });
+      setInstaResult({ ...r, committed: commit });
+      if (commit) {
+        setInstaText('');
+        setToast(`${r.rows.filter((x) => x.status === 'reserved').length}명의 집을 예약했어요`);
+        await loadInsta();
+      }
+    } catch (e) {
+      setToast(e instanceof Error ? e.message : '처리하지 못했어요');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function deleteInsta(r: AdminInsta) {
+    if (!window.confirm(`@${r.insta} 예약을 지울까요?`)) return;
+    try {
+      await call('DELETE', `/api/admin/insta/${r.id}`);
+      await loadInsta();
+    } catch (e) {
+      setToast(e instanceof Error ? e.message : '지우지 못했어요');
+    }
+  }
 
   const load = useCallback(async () => {
     try {
@@ -368,6 +403,53 @@ export function AdminClient() {
             </li>
           ))}
         </ul>
+      </section>
+
+      <section className="section card">
+        <h2 className="section-title">인스타 입주</h2>
+        {!insta?.ready ? (
+          <p className="muted">아직 준비 중이에요. 인스타 입주 SQL을 실행하면 열려요.</p>
+        ) : (
+          <>
+            <p className="muted">인스타 댓글을 그대로 붙여 넣으세요 (한 줄에 아이디와 MBTI). 댓글 순서대로 그 MBTI 마을의 다음 빈 호수를 잡아요.</p>
+            <textarea value={instaText} onChange={(e) => setInstaText(e.target.value)} rows={5} maxLength={20000} placeholder={'soririso INTP\nkssommii INFP'} aria-label="인스타 댓글 붙여 넣기" />
+            <div className="admin-search">
+              <button className="btn-secondary" disabled={!instaText.trim() || busy === 'insta'} onClick={() => void reserveInsta(false)}>
+                미리보기
+              </button>
+              <button className="btn-primary btn-primary--inline" disabled={!instaText.trim() || busy === 'insta'} onClick={() => void reserveInsta(true)}>
+                집 예약하기
+              </button>
+            </div>
+            {instaResult && (
+              <ul className="admin-list">
+                {instaResult.rows.map((r) => (
+                  <li key={r.insta}>
+                    <b>@{r.insta}</b> {r.mbti} ·{' '}
+                    {{ new: '새로 예약할 수 있어요', reserved: '예약했어요', exists: '이미 예약된 아이디예요', full: '정원이 차서 예약하지 못했어요' }[r.status]}
+                  </li>
+                ))}
+                {instaResult.skipped.map((line, i) => (
+                  <li key={`s${i}`} className="muted">
+                    읽지 못한 줄: {line}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <ul className="admin-list">
+              {insta.list.map((r) => (
+                <li key={r.id}>
+                  <b>@{r.insta}</b> {DISTRICT[r.district].short} {unitAddress(r.lot, r.unit)} · {r.claimed ? '입주 완료' : <>입주 코드 <b>{r.code}</b></>}
+                  {!r.claimed && (
+                    <button className="btn-ghost" onClick={() => void deleteInsta(r)}>
+                      지우기
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
       </section>
 
       <section className="section card">

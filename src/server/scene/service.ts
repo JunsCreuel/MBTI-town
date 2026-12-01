@@ -10,6 +10,7 @@ import { isPetId } from '@/shared/pets';
 import { isShopColor, isShopSlot, refundFor, shopLabel, type MarketView, type ShopColor } from '@/shared/market';
 import { bgmTrack } from '@/shared/bgm';
 import { slotOrder } from '@/shared/buildings';
+import { parseInstaComments } from '@/shared/insta';
 import { cleanTaste, isDistrict, type District, type Taste } from '@/shared/districts';
 import { moderate } from '@/shared/moderation';
 import { withEulReul, withEunNeun } from '@/shared/josa';
@@ -103,6 +104,10 @@ export interface AdminUser {
 }
 
 /** 운영자가 한 번에 주거나 뺄 수 있는 코인 한도 */
+/** 입주 코드: 헷갈리는 글자(0·O·1·I)를 뺀 6자 */
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const instaCode = () => Array.from(randomBytes(6), (b) => CODE_CHARS[b % CODE_CHARS.length]).join('');
+
 /** MBTI 마을 입주 순서 칸 (동·호수) */
 const HOUSE_SLOTS = slotOrder();
 
@@ -148,6 +153,27 @@ export interface HouseView {
   handle: string | null;
   mine: boolean;
   friend: boolean;
+  /** 인스타 입주 예약으로 잡아 둔 집이면 그 인스타 아이디 (아직 본인이 입주하지 않았다) */
+  insta?: string;
+}
+
+/** 운영 화면의 인스타 입주 예약 한 줄 */
+export interface AdminInsta {
+  id: string;
+  insta: string;
+  district: District;
+  lot: number;
+  unit: number;
+  /** 본인에게 DM으로 알려 줄 입주 코드 */
+  code: string;
+  claimed: boolean;
+  createdAt: string;
+}
+
+/** 붙여 넣은 댓글을 읽은 결과 (commit이면 status가 실제 처리 결과다) */
+export interface AdminInstaResult {
+  rows: { insta: string; mbti: District; status: 'new' | 'reserved' | 'exists' | 'full' }[];
+  skipped: string[];
 }
 
 export interface TownView {
@@ -1198,6 +1224,62 @@ export class SceneService {
     await this.store.deleteAccount(id);
   }
 
+  // ───────────────────────── 인스타 입주 예약 ─────────────────────────
+
+  async adminInstaList(viewer: Viewer | null): Promise<{ ready: boolean; list: AdminInsta[] }> {
+    await this.requireAdmin(viewer);
+    if (!(await this.store.hasInsta())) return { ready: false, list: [] };
+    const rows = await this.store.instaReservations();
+    return {
+      ready: true,
+      list: rows.map((r) => ({
+        id: r.id, insta: r.insta, district: r.district, lot: r.house_lot, unit: Number(r.house_unit), code: r.code,
+        claimed: !!r.claimed_at, createdAt: new Date(r.created_at).toISOString(),
+      })),
+    };
+  }
+
+  /**
+   * 붙여 넣은 인스타 댓글에서 (아이디, MBTI)를 읽는다. commit이 아니면 미리보기만, commit이면 새 아이디마다 동·호수를 잡는다.
+   * 댓글 순서대로 잡으므로 먼저 단 사람이 앞 호수를 받는다.
+   */
+  async adminInstaReserve(viewer: Viewer | null, text: unknown, commit: unknown): Promise<AdminInstaResult> {
+    await this.requireAdmin(viewer);
+    if (typeof text !== 'string' || !text.trim() || text.length > 20_000) throw new SceneError('bad_request', '댓글을 붙여 넣어 주세요.');
+    if (!(await this.store.hasInsta())) throw new SceneError('bad_request', '아직 준비 중이에요. 인스타 입주 SQL을 먼저 실행해 주세요.');
+    const { entries, skipped } = parseInstaComments(text);
+    const have = new Set((await this.store.instaReservations()).map((r) => r.insta));
+    const rows: AdminInstaResult['rows'] = [];
+    for (const e of entries.slice(0, 200)) {
+      if (have.has(e.insta)) rows.push({ ...e, status: 'exists' });
+      else if (commit !== true) rows.push({ ...e, status: 'new' });
+      else {
+        const r = await this.store.reserveInsta(e.insta, e.mbti, HOUSE_SLOTS, instaCode());
+        rows.push({ ...e, status: r === 'exists' || r === 'full' ? r : 'reserved' });
+      }
+    }
+    if (commit === true) this.housesCache = null;
+    return { rows, skipped };
+  }
+
+  async adminInstaDelete(viewer: Viewer | null, id: string): Promise<void> {
+    await this.requireAdmin(viewer);
+    if (!UUID.test(id) || !(await this.store.deleteInstaReservation(id))) throw new SceneError('not_found', '지울 수 있는 예약이 없어요. (이미 입주한 집은 지울 수 없어요)');
+  }
+
+  /** 입주 코드를 넣어 예약된 집을 내 집으로 만든다. 예약한 MBTI와 내 MBTI가 같아야 한다 */
+  async claimInsta(viewer: Viewer | null, code: unknown): Promise<MyProfile> {
+    const p = await this.requireOnboarded(viewer);
+    const c = typeof code === 'string' ? code.trim().toUpperCase() : '';
+    if (!/^[A-Z0-9]{4,12}$/.test(c)) throw new SceneError('bad_request', '입주 코드를 다시 확인해 주세요.');
+    const r = await this.store.instaByCode(c);
+    if (!r || r.claimed_at) throw new SceneError('bad_request', '입주 코드를 다시 확인해 주세요.');
+    if (p.mbti !== r.district) throw new SceneError('bad_request', `이 코드는 ${r.district} 마을 집이에요. MBTI를 ${r.district}로 맞춘 뒤 다시 넣어 주세요.`);
+    if (!(await this.store.claimInsta(p.id, c))) throw new SceneError('bad_request', '입주 코드를 다시 확인해 주세요.');
+    this.housesCache = null;
+    return this.mine((await this.store.getProfile(p.id))!, await this.store.isAdmin(p.id));
+  }
+
   // ───────────────────────── 둘러보기 ─────────────────────────
 
   async explore(viewer: Viewer | null, district: string | null): Promise<{
@@ -1225,8 +1307,9 @@ export class SceneService {
     ]);
     const friendSet = new Set(friends);
     const blockSet = new Set(blocks);
+    const reserved = await this.reservedHouses();
     return {
-      houses: houses.map((h) => {
+      houses: [...houses.map((h) => {
         const mine = h.id === viewer?.id;
         const friend = friendSet.has(h.id) && !blockSet.has(h.id);
         const named =
@@ -1242,9 +1325,17 @@ export class SceneService {
           mine,
           friend,
         };
-      }),
+      }), ...reserved],
       hidden: blocks.map((id) => townPid(id)),
     };
+  }
+
+  /** 아직 입주하지 않은 인스타 예약 집 (마을에 "@아이디"로 선다). 표가 없거나 읽지 못하면 없다 */
+  private async reservedHouses(): Promise<HouseView[]> {
+    const rows = await this.store.instaReservations().catch(() => []);
+    return rows
+      .filter((r) => !r.claimed_at && isDistrict(r.district))
+      .map((r) => ({ district: r.district, hood: 1, lot: r.house_lot, unit: Number(r.house_unit), name: `@${r.insta}`, handle: null, mine: false, friend: false, insta: r.insta }));
   }
 
   /**
